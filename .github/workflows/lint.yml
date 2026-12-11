@@ -20,3 +20,20 @@ jobs:
         with:
           version: v2.15.0
           only-new-issues: true
+
+      # The run above uses Linux build tags, so it never sees Windows-only files.
+      # Check every package of the Windows client with gosec, not only new issues.
+      - name: List Windows client packages
+        id: winpkgs
+        env:
+          GOOS: windows
+        run: |
+          mod=$(go list -m)
+          echo "list=$(go list -deps ./cmd/rport | grep -E "^$mod(/|$)" | sed "s#^$mod#.#" | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
+      - name: gosec (Windows client)
+        uses: golangci/golangci-lint-action@v9
+        env:
+          GOOS: windows
+        with:
+          version: v2.15.0
+          args: --enable-only gosec ${{ steps.winpkgs.outputs.list }}
