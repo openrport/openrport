@@ -4,10 +4,9 @@
 package fs
 
 import (
-	"bytes"
 	"context"
 	"strings"
-	"unsafe"
+	"unicode/utf16"
 
 	"github.com/pkg/errors"
 	"github.com/shirou/gopsutil/v3/disk"
@@ -42,17 +41,26 @@ func getPartitions(onlyUniqueDevices bool) ([]disk.PartitionStat, error) {
 	return partitions, nil
 }
 
+// dosDeviceTargetLen is the size of the QueryDosDevice target buffer, in UTF-16
+// code units. A longer target makes QueryDosDevice fail with
+// ERROR_INSUFFICIENT_BUFFER, and getPartitions ignores that error.
+const dosDeviceTargetLen = 1024
+
 // tryRetrieveRemoteDriveFSType can detect the original network share filesystem.
 // If filesystem wasn't recognized, the empty string returned.
 // Based on some insights from cygwin implementation.
 func tryRetrieveRemoteDriveFSType(drivePath *uint16) (string, error) {
-	lpTargetBuffer := make([]byte, 256)
-	_, err := windows.QueryDosDevice(drivePath, (*uint16)(unsafe.Pointer(&lpTargetBuffer[0])), uint32(len(lpTargetBuffer)))
+	// QueryDosDeviceW takes the buffer size in UTF-16 code units, not in bytes.
+	// Passing a byte count let Windows write past the end of the buffer.
+	target := make([]uint16, dosDeviceTargetLen)
+	n, err := windows.QueryDosDevice(drivePath, &target[0], dosDeviceTargetLen)
 	if err != nil {
 		return "", errors.Wrapf(err, "while QueryDosDevice call")
 	}
 
-	dosDeviceName := string(bytes.Replace(lpTargetBuffer, []byte("\x00"), []byte(""), -1))
+	// The buffer holds the current target and any older ones, each ending in NUL.
+	// Search all of them, as before.
+	dosDeviceName := strings.ReplaceAll(string(utf16.Decode(target[:min(n, dosDeviceTargetLen)])), "\x00", "")
 	if strings.Contains(dosDeviceName, "LanmanRedirector\\") {
 		return "smbfs", nil
 	}
