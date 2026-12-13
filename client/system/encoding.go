@@ -13,11 +13,27 @@ import (
 
 var (
 	codePageRegexp = regexp.MustCompile(`(\d+)`)
-	// mapping for code pages that do not match IANA names
+	// mapping for code pages that do not match IANA names. Numbers like 437 or 850
+	// are IANA aliases already. The Windows entries are the ANSI and OEM code pages
+	// that Windows uses by default for some language, e.g. 950 for Traditional
+	// Chinese, and that golang.org/x/text supports.
 	codePageToIANAMapping = map[string]string{
 		"65000": "utf-7",
 		"65001": "utf-8",
+		"874":   "windows-874",
+		"932":   "shift_jis",
+		"936":   "gbk",
+		"949":   "euc-kr",
+		"950":   "big5",
+		"1250":  "windows-1250",
+		"1251":  "windows-1251",
 		"1252":  "windows-1252",
+		"1253":  "windows-1253",
+		"1254":  "windows-1254",
+		"1255":  "windows-1255",
+		"1256":  "windows-1256",
+		"1257":  "windows-1257",
+		"1258":  "windows-1258",
 	}
 
 	detectEncodingCmd              = []string{"/c", "chcp"}
