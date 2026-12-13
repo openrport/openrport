@@ -14,9 +14,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/text/encoding"
+	"golang.org/x/text/transform"
 
 	"github.com/openrport/openrport/client/system"
 	"github.com/openrport/openrport/share/comm"
@@ -88,7 +90,7 @@ func (c *Client) HandleRunCmdRequest(ctx context.Context, reqPayload []byte) (*c
 		}
 		limitedStdOutCh = &LimitedWriter{
 			Writer:  stdOutCh,
-			Decoder: decoder,
+			Decoder: encoding.GetOutputDecoder(),
 			Limit:   c.configHolder.RemoteCommands.SendBackLimit,
 		}
 
@@ -99,7 +101,7 @@ func (c *Client) HandleRunCmdRequest(ctx context.Context, reqPayload []byte) (*c
 		}
 		limitedStdErrCh = &LimitedWriter{
 			Writer:  stdErrCh,
-			Decoder: decoder,
+			Decoder: encoding.GetOutputDecoder(),
 			Limit:   c.configHolder.RemoteCommands.SendBackLimit,
 		}
 
@@ -391,20 +393,32 @@ func (s *SummaryBuffer) write(data []byte) {
 	s.summary.Write(data)
 }
 
+// LimitedWriter writes to Writer, decoded to UTF-8 if Decoder is set, until Limit bytes
+// are written.
 type LimitedWriter struct {
 	io.Writer
 	Decoder *encoding.Decoder
 	Limit   int
+
+	// undecoded is the start of a character that the last Write ended in, such as the
+	// first byte of a two-byte Big5 character. It is decoded with the rest of the
+	// character in the next Write.
+	undecoded []byte
 }
 
 func (w *LimitedWriter) Write(p []byte) (int, error) {
 	originalLen := len(p)
 	if w.Decoder != nil {
-		newP, err := w.Decoder.Bytes(p)
+		src := p
+		if len(w.undecoded) > 0 {
+			src = append(w.undecoded, p...)
+		}
+		decoded, n, err := decodeWholeCharacters(w.Decoder, src)
 		if err != nil {
 			return 0, err
 		}
-		p = newP
+		w.undecoded = append([]byte(nil), src[n:]...)
+		p = decoded
 	}
 	toWrite := len(p)
 	if w.Limit < toWrite {
@@ -419,4 +433,29 @@ func (w *LimitedWriter) Write(p []byte) (int, error) {
 		return n, err
 	}
 	return originalLen, nil
+}
+
+// decodeWholeCharacters decodes src up to a character that src ends in the middle of,
+// and returns the result and how many bytes of src it used.
+func decodeWholeCharacters(d *encoding.Decoder, src []byte) ([]byte, int, error) {
+	// a byte decodes to at most 3 bytes of UTF-8 (U+FFFD for an invalid byte)
+	dst := make([]byte, 3*len(src)+utf8.UTFMax)
+	var decoded []byte
+	used := 0
+	for {
+		nDst, nSrc, err := d.Transform(dst, src[used:], false)
+		decoded = append(decoded, dst[:nDst]...)
+		used += nSrc
+		switch err {
+		case transform.ErrShortDst:
+			if nDst == 0 && nSrc == 0 {
+				dst = make([]byte, 2*len(dst))
+			}
+		case transform.ErrShortSrc:
+			// the rest is the start of a character
+			return decoded, used, nil
+		default:
+			return decoded, used, err
+		}
+	}
 }

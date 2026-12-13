@@ -695,3 +695,28 @@ func TestLimitedWriter(t *testing.T) {
 		})
 	}
 }
+
+type writesRecorder struct {
+	writes []string
+}
+
+func (r *writesRecorder) Write(p []byte) (int, error) {
+	r.writes = append(r.writes, string(p))
+	return len(p), nil
+}
+
+func TestLimitedWriterKeepsCharactersWhole(t *testing.T) {
+	big5, err := ianaindex.IANA.Encoding("big5")
+	require.NoError(t, err)
+	result := &writesRecorder{}
+	w := &LimitedWriter{Writer: result, Decoder: big5.NewDecoder(), Limit: 100}
+
+	// "a測試b" is 61 b4 fa b8 d5 62 in Big5; the writes cut both characters in two
+	for _, part := range [][]byte{{0x61, 0xb4}, {0xfa, 0xb8}, {0xd5, 0x62}} {
+		n, err := w.Write(part)
+		require.NoError(t, err)
+		assert.Equal(t, len(part), n)
+	}
+
+	assert.Equal(t, []string{"a", "測", "試b"}, result.writes)
+}
