@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pkg/sftp"
 
@@ -759,6 +760,10 @@ func (cl *ClientListener) handleOutputChannel(typ string, jobData []byte, client
 	}
 
 	data := make([]byte, 4096)
+	// head is the start of a UTF-8 character that the last read ended in. It is sent
+	// with the rest of the character: half a character reaches the UI as U+FFFD. If
+	// the output ends there, it is dropped; the job result has the whole output.
+	var head []byte
 	for {
 		n, err := stream.Read(data)
 		if err != nil {
@@ -769,15 +774,23 @@ func (cl *ClientListener) handleOutputChannel(typ string, jobData []byte, client
 			return err
 		}
 
+		out := append(head, data[:n]...)
+		k := incompleteUTF8Len(out)
+		head = append([]byte(nil), out[len(out)-k:]...)
+		out = out[:len(out)-k]
+		if len(out) == 0 {
+			continue
+		}
+
 		if ws != nil {
 			switch typ {
 			case models.ChannelStdout:
 				ocd.Result = &models.JobResult{
-					StdOut: string(data[:n]),
+					StdOut: string(out),
 				}
 			case models.ChannelStderr:
 				ocd.Result = &models.JobResult{
-					StdErr: string(data[:n]),
+					StdErr: string(out),
 				}
 			}
 			err := ws.WriteNonFinalJSON(ocd)
@@ -790,6 +803,20 @@ func (cl *ClientListener) handleOutputChannel(typ string, jobData []byte, client
 		}
 	}
 	return nil
+}
+
+// incompleteUTF8Len returns the length of the UTF-8 character that b ends in the middle
+// of, or 0 if b ends with a whole character or with bytes that are not UTF-8.
+func incompleteUTF8Len(b []byte) int {
+	for i := 1; i < utf8.UTFMax && i <= len(b); i++ {
+		if utf8.RuneStart(b[len(b)-i]) {
+			if utf8.FullRune(b[len(b)-i:]) {
+				return 0
+			}
+			return i
+		}
+	}
+	return 0
 }
 
 func (cl *ClientListener) handleReq(req *ssh.Request, clientLog *logger.Logger) {
