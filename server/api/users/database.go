@@ -51,13 +51,15 @@ func NewUserDatabase(
 	return d, nil
 }
 
+// getSelectClause reads NULL as an empty string: users that were added before two-factor
+// authentication was enabled have no value in these columns.
 func (d *UserDatabase) getSelectClause() string {
 	s := "username, password, password_expired"
 	if d.twoFAOn {
-		s += ", two_fa_send_to"
+		s += ", COALESCE(two_fa_send_to, '') AS two_fa_send_to"
 	}
 	if d.totPOn {
-		s += ", totp_secret"
+		s += ", COALESCE(totp_secret, '') AS totp_secret"
 	}
 	return s
 }

@@ -185,6 +185,40 @@ func TestGetByUsername(t *testing.T) {
 
 }
 
+// The documented tables allow NULL in the two-factor columns, and it is the value of
+// users that were added while two-factor authentication was off.
+func TestUsersAddedBeforeTwoFactorAuth(t *testing.T) {
+	db, err := sqlx.Connect("sqlite3", ":memory:")
+	require.NoError(t, err)
+	defer db.Close()
+	_, err = db.Exec(`CREATE TABLE "users" (
+		"username" TEXT(150) NOT NULL,
+		"password" TEXT(255) NOT NULL,
+		"password_expired" BOOLEAN NOT NULL CHECK (password_expired IN (0, 1)) DEFAULT 0,
+		"token" TEXT(36) DEFAULT NULL,
+		"two_fa_send_to" TEXT(150),
+		"totp_secret" TEXT
+	);
+	CREATE TABLE "groups" ("username" TEXT(150) NOT NULL, "group" TEXT(150) NOT NULL);`)
+	require.NoError(t, err)
+
+	twoFAOff, err := NewUserDatabase(db, "users", "groups", "", false, false, false, testLog)
+	require.NoError(t, err)
+	require.NoError(t, twoFAOff.Add(&User{Username: "user1", Password: "pass1"}))
+
+	twoFAOn, err := NewUserDatabase(db, "users", "groups", "", true, true, false, testLog)
+	require.NoError(t, err)
+	want := &User{Username: "user1", Password: "pass1", PasswordExpired: PasswordExpired(false)}
+
+	user, err := twoFAOn.GetByUsername("user1")
+	require.NoError(t, err)
+	assert.Equal(t, want, user)
+
+	users, err := twoFAOn.GetAll()
+	require.NoError(t, err)
+	assert.Equal(t, []*User{want}, users)
+}
+
 func TestGetAll(t *testing.T) {
 	db, err := sqlx.Connect("sqlite3", ":memory:")
 	require.NoError(t, err)
