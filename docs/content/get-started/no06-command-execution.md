@@ -270,6 +270,11 @@ On the client using the `rport.conf` you can configure and limit the execution o
 #send_back_limit = 4194304
 ```
 
+`send_back_limit` applies to the live output, for example in the web frontend. The job result that the server stores can
+hold about 250 KB in total. A longer output is shortened at the end, and the `error` field of the job says so. If you
+need the whole output, write it to a file on the client.
+
+
 **Examples:**
 
 On Linux only allow commands in `/usr/bin` and `/usr/local/bin` and command prefixed with `sudo -n`.

@@ -30,6 +30,12 @@ var (
 	summaryEnd   = []byte("</summary>")
 )
 
+// maxCmdResultBytes limits how large a finished job may be when it is encoded for the
+// server. It goes out as one SSH request, and golang.org/x/crypto/ssh closes the
+// connection for a packet above 256 KB. The difference is room for the other fields of
+// the packet.
+const maxCmdResultBytes = 250 * 1024
+
 // now is used to stub time.Now in tests
 var now = time.Now
 
@@ -186,7 +192,7 @@ func (c *Client) HandleRunCmdRequest(ctx context.Context, reqPayload []byte) (*c
 		}
 
 		// send the filled job to the server
-		jobBytes, err := json.Marshal(job)
+		jobBytes, err := encodeCmdResult(job, maxCmdResultBytes)
 		if err != nil {
 			c.Errorf("failed to send command result for [jid=%q,pid=%d]: failed to encode job result: %s", job.JID, cmd.Process.Pid, err)
 			return
@@ -204,6 +210,62 @@ func (c *Client) HandleRunCmdRequest(ctx context.Context, reqPayload []byte) (*c
 		Pid:       cmd.Process.Pid,
 		StartedAt: startedAt,
 	}, nil
+}
+
+// encodeCmdResult encodes a finished job in at most limit bytes. If the output does not
+// fit, it is shortened at the end and the job's error says so, like for an output above
+// send_back_limit. The live output is not affected.
+func encodeCmdResult(job models.Job, limit int) ([]byte, error) {
+	jobBytes, err := json.Marshal(job)
+	if err != nil || len(jobBytes) <= limit || job.Result == nil {
+		return jobBytes, err
+	}
+
+	result := *job.Result
+	if job.Error != "" {
+		job.Error += ", "
+	}
+	job.Error += fmt.Sprintf("output shortened: a job result is limited to %d KB", limit/1024)
+	job.Result = &models.JobResult{}
+	withoutOutput, err := json.Marshal(job)
+	if err != nil {
+		return nil, err
+	}
+	room := limit - len(withoutOutput)
+	if room < 0 {
+		return nil, fmt.Errorf("job needs %d bytes without its output, limit is %d", len(withoutOutput), limit)
+	}
+
+	// a long stdout must not push out the summary and the error messages
+	var used, stdOutSize int
+	job.Result.Summary, used = jsonPrefix(result.Summary, room/4)
+	room -= used
+	_, stdOutSize = jsonPrefix(result.StdOut, room)
+	job.Result.StdErr, used = jsonPrefix(result.StdErr, max(room/2, room-stdOutSize))
+	room -= used
+	job.Result.StdOut, _ = jsonPrefix(result.StdOut, room)
+
+	return json.Marshal(job)
+}
+
+// jsonPrefix returns the longest start of s that takes at most limit bytes in a JSON
+// string, and how many bytes that is.
+func jsonPrefix(s string, limit int) (string, int) {
+	size := 0
+	for i, r := range s {
+		n := utf8.RuneLen(r)
+		switch {
+		case r == '"' || r == '\\' || r == '\n' || r == '\r' || r == '\t':
+			n = 2
+		case r < ' ' || r == '<' || r == '>' || r == '&' || r == '\u2028' || r == '\u2029' || r == utf8.RuneError:
+			n = 6 // \u003c; for an invalid byte, only some Go versions write \ufffd
+		}
+		if size+n > limit {
+			return s[:i], size
+		}
+		size += n
+	}
+	return s, size
 }
 
 func (c *Client) buildErrText(execErr error, stdOut, stdErr *CapacityBuffer) string {
