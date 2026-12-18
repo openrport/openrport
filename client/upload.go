@@ -383,6 +383,20 @@ func (um *UploadManager) prepareDestinationDir(destinationPath string, mode os.F
 	return nil
 }
 
+// repairTempDirMode makes an existing temp dir usable for its owner. Clients up to 0.9.14
+// created it with the mode of the first uploaded file, so after an upgrade a client that
+// does not run as root could still not write into a 0640 or 0644 directory.
+func (um *UploadManager) repairTempDirMode(dir string) {
+	mode, err := um.FilesAPI.GetFileMode(dir)
+	if err == nil && mode.Perm()&uploadTempDirMode != uploadTempDirMode {
+		um.Infof("changing the mode of %s from %#o to %#o", dir, mode.Perm(), uploadTempDirMode)
+		err = um.FilesAPI.ChangeMode(dir, uploadTempDirMode)
+	}
+	if err != nil {
+		um.Errorf("failed to check the mode of %s: %v", dir, err)
+	}
+}
+
 func (um *UploadManager) copyFileToTempLocation(remoteFilePath string, expectedMd5Checksum []byte) (
 	bytesCopied int64,
 	tempFilePath string,
@@ -396,6 +410,8 @@ func (um *UploadManager) copyFileToTempLocation(remoteFilePath string, expectedM
 	}
 	if tempDirWasCreated {
 		um.Logger.Debugf("created temp dir %s for uploaded files", um.OptionsProvider.GetUploadDir())
+	} else {
+		um.repairTempDirMode(um.OptionsProvider.GetUploadDir())
 	}
 
 	tempFilePath = filepath.Join(um.OptionsProvider.GetUploadDir(), tempFileName)
