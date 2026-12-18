@@ -36,6 +36,13 @@ var (
 // the packet.
 const maxCmdResultBytes = 250 * 1024
 
+// cmdResultRetryInterval is how often a finished job checks for a new connection, and
+// maxCmdResultSendErrors is after how many lost connections it gives up.
+const (
+	cmdResultRetryInterval = time.Second
+	maxCmdResultSendErrors = 5
+)
+
 // now is used to stub time.Now in tests
 var now = time.Now
 
@@ -89,9 +96,16 @@ func (c *Client) HandleRunCmdRequest(ctx context.Context, reqPayload []byte) (*c
 	limitedStdErrCh := ioutil.Discard
 	closeStreamChannels := func() {}
 	if job.StreamResult {
-		stdOutCh, reqs, err := c.getConn().OpenChannel(models.ChannelStdout, reqPayload)
+		conn := c.getConn()
+		if conn == nil {
+			c.rmScript(scriptPath)
+			return nil, errors.New("not connected to the server")
+		}
+
+		stdOutCh, reqs, err := conn.OpenChannel(models.ChannelStdout, reqPayload)
 		go ssh.DiscardRequests(reqs)
 		if err != nil {
+			c.rmScript(scriptPath)
 			return nil, err
 		}
 		limitedStdOutCh = &LimitedWriter{
@@ -100,9 +114,11 @@ func (c *Client) HandleRunCmdRequest(ctx context.Context, reqPayload []byte) (*c
 			Limit:   c.configHolder.RemoteCommands.SendBackLimit,
 		}
 
-		stdErrCh, reqs, err := c.getConn().OpenChannel(models.ChannelStderr, reqPayload)
+		stdErrCh, reqs, err := conn.OpenChannel(models.ChannelStderr, reqPayload)
 		go ssh.DiscardRequests(reqs)
 		if err != nil {
+			stdOutCh.Close()
+			c.rmScript(scriptPath)
 			return nil, err
 		}
 		limitedStdErrCh = &LimitedWriter{
@@ -198,7 +214,7 @@ func (c *Client) HandleRunCmdRequest(ctx context.Context, reqPayload []byte) (*c
 			return
 		}
 		c.Debugf("sending job to server: %v", job)
-		_, _, err = c.getConn().SendRequest(comm.RequestTypeCmdResult, false, jobBytes)
+		err = c.sendCmdResult(ctx, jobBytes)
 		if err != nil {
 			c.Errorf("failed to send command result to server[jid=%q,pid=%d]: %s", job.JID, cmd.Process.Pid, err)
 		}
@@ -210,6 +226,34 @@ func (c *Client) HandleRunCmdRequest(ctx context.Context, reqPayload []byte) (*c
 		Pid:       cmd.Process.Pid,
 		StartedAt: startedAt,
 	}, nil
+}
+
+// sendCmdResult sends a finished job to the server. A command can outlast the connection
+// it was started through, for example when the server restarts, so this waits until the
+// client is connected again.
+func (c *Client) sendCmdResult(ctx context.Context, jobBytes []byte) error {
+	var lostConn ssh.Conn
+	sendErrors := 0
+	for {
+		if conn := c.getConn(); conn != nil && conn != lostConn {
+			_, _, err := conn.SendRequest(comm.RequestTypeCmdResult, false, jobBytes)
+			if err == nil {
+				return nil
+			}
+			sendErrors++
+			if sendErrors == maxCmdResultSendErrors {
+				return err
+			}
+			c.Infof("connection lost, will send the command result when connected again: %s", err)
+			lostConn = conn
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(cmdResultRetryInterval):
+		}
+	}
 }
 
 // encodeCmdResult encodes a finished job in at most limit bytes. If the output does not
@@ -461,7 +505,9 @@ func (s *SummaryBuffer) write(data []byte) {
 }
 
 // LimitedWriter writes to Writer, decoded to UTF-8 if Decoder is set, until Limit bytes
-// are written.
+// are written or Writer fails. It never returns an error: it carries the live output of a
+// command, and an error would end the command when the connection is lost. The output is
+// still in the job result.
 type LimitedWriter struct {
 	io.Writer
 	Decoder *encoding.Decoder
@@ -482,7 +528,8 @@ func (w *LimitedWriter) Write(p []byte) (int, error) {
 		}
 		decoded, n, err := decodeWholeCharacters(w.Decoder, src)
 		if err != nil {
-			return 0, err
+			w.Limit = 0
+			return originalLen, nil
 		}
 		w.undecoded = append([]byte(nil), src[n:]...)
 		p = decoded
@@ -497,7 +544,7 @@ func (w *LimitedWriter) Write(p []byte) (int, error) {
 	n, err := w.Writer.Write(p[:toWrite])
 	w.Limit -= n
 	if err != nil {
-		return n, err
+		w.Limit = 0
 	}
 	return originalLen, nil
 }

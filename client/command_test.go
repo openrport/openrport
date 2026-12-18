@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -747,6 +748,28 @@ func TestSummaryBufferReadsOnAfterLongLine(t *testing.T) {
 	assert.Equal(t, "ok", string(b.GetSummary()))
 }
 
+type brokenWriter struct {
+	writes int
+}
+
+func (w *brokenWriter) Write([]byte) (int, error) {
+	w.writes++
+	return 0, io.EOF
+}
+
+// An error from the live output would end the command.
+func TestLimitedWriterIgnoresLostConnection(t *testing.T) {
+	broken := &brokenWriter{}
+	w := &LimitedWriter{Writer: broken, Limit: 100}
+
+	for i := 0; i < 3; i++ {
+		n, err := w.Write([]byte("output"))
+		require.NoError(t, err)
+		assert.Equal(t, len("output"), n)
+	}
+	assert.Equal(t, 1, broken.writes)
+}
+
 func TestEncodeCmdResult(t *testing.T) {
 	const limit = 10_000
 	testCases := []struct {
@@ -902,4 +925,53 @@ func newSSHPair(t *testing.T) (ssh.Conn, <-chan *ssh.Request) {
 	require.NoError(t, err)
 	t.Cleanup(func() { clientConn.Close() })
 	return clientConn, <-serverRequests
+}
+
+func TestSendCmdResultWaitsForConnection(t *testing.T) {
+	c := Client{Logger: testLog}
+	sent := make(chan error, 1)
+	go func() { sent <- c.sendCmdResult(context.Background(), []byte("result")) }()
+
+	// not connected yet, then on a connection that is lost while sending
+	time.Sleep(50 * time.Millisecond)
+	lost := test.NewConnMock()
+	lost.ReturnErr = io.EOF
+	c.setConn(lost)
+	assert.Eventually(t, func() bool {
+		name, _, _ := lost.InputSendRequest()
+		return name == comm.RequestTypeCmdResult
+	}, 5*time.Second, 10*time.Millisecond)
+	c.setConn(nil)
+
+	connected := test.NewConnMock()
+	c.setConn(connected)
+	select {
+	case err := <-sent:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("result not sent")
+	}
+	_, _, payload := connected.InputSendRequest()
+	assert.Equal(t, "result", string(payload))
+}
+
+func TestSendCmdResultStopsWithClient(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c := Client{Logger: testLog}
+	assert.Equal(t, context.Canceled, c.sendCmdResult(ctx, []byte("result")))
+}
+
+func TestStreamResultWithoutConnection(t *testing.T) {
+	configCopy := getDefaultValidMinConfig()
+	configCopy.Client.DataDir = t.TempDir()
+	require.NoError(t, PrepareDirs(&configCopy))
+	c := Client{cmdExec: NewCmdExecutorMock(), Logger: testLog, configHolder: &configCopy}
+
+	_, err := c.HandleRunCmdRequest(context.Background(), []byte(`{"jid":"1","command":"/bin/date;foo;whoami","timeout_sec":60,"stream_result":true}`))
+
+	assert.EqualError(t, err, "not connected to the server")
+	scripts, err := os.ReadDir(configCopy.GetScriptsDir())
+	require.NoError(t, err)
+	assert.Empty(t, scripts, "script file left behind")
 }
