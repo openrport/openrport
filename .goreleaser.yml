@@ -67,8 +67,18 @@ archives:
     format_overrides:
       - goos: windows
         formats: [zip]
+    # Extracted as root, files keep the owner stored in the archive. Without this that
+    # is the user ID of the build, which can be a normal user on the target system.
+    builds_info: &root-binary
+      owner: root
+      group: root
+      mode: 0755
     files:
-      - rport.example.conf
+      - src: rport.example.conf
+        info: &root-file
+          owner: root
+          group: root
+          mode: 0644
   - id: rportd-only
     name_template: >-
       rportd_{{ .Version }}_{{ .Os }}_
@@ -79,8 +89,10 @@ archives:
       {{- if .Mips }}_{{ .Mips }}{{ end }}
     ids:
       - rportd
+    builds_info: *root-binary
     files:
-      - rportd.example.conf
+      - src: rportd.example.conf
+        info: *root-file
 checksum:
   name_template: 'checksums.txt'
 snapshot:
