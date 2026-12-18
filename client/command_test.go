@@ -720,3 +720,24 @@ func TestLimitedWriterKeepsCharactersWhole(t *testing.T) {
 
 	assert.Equal(t, []string{"a", "測", "試b"}, result.writes)
 }
+
+func TestSummaryBufferReadsOnAfterLongLine(t *testing.T) {
+	b := NewSummaryBuffer()
+
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		for _, i := range []string{strings.Repeat("a", 200_000), "\n", "<summary>ok</summary>\n"} {
+			_, err := b.Write([]byte(i))
+			assert.NoError(t, err)
+		}
+	}()
+
+	select {
+	case <-written:
+	case <-time.After(5 * time.Second):
+		t.Fatal("writing blocks: nothing reads the output any more")
+	}
+	b.Stop()
+	assert.Equal(t, "ok", string(b.GetSummary()))
+}

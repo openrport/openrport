@@ -348,10 +348,15 @@ func (s *SummaryBuffer) GetSummary() []byte {
 func (s *SummaryBuffer) process(r io.Reader) {
 	defer close(s.done)
 
-	scanner := bufio.NewScanner(r)
+	// Not a bufio.Scanner: that gives up on a line above 64 KB. Nothing would read the
+	// pipe any more, and the command would block while it writes its output.
+	reader := bufio.NewReaderSize(r, 64*1024)
 	insideSummary := false
-	for scanner.Scan() {
-		line := scanner.Bytes()
+	for {
+		line, isPrefix, err := reader.ReadLine()
+		if err != nil {
+			return
+		}
 		for len(line) > 0 {
 			if insideSummary {
 				idx := bytes.Index(bytes.ToLower(line), summaryEnd)
@@ -373,7 +378,7 @@ func (s *SummaryBuffer) process(r io.Reader) {
 				}
 			}
 		}
-		if insideSummary {
+		if insideSummary && !isPrefix {
 			s.write([]byte("\n"))
 		}
 	}
