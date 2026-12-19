@@ -72,3 +72,13 @@ func TestHandleConnectionErrorStopsAtMaxRetryCount(t *testing.T) {
 
 	assert.True(t, c.handleConnectionError(b, errors.New("connection refused")))
 }
+
+func TestConnectionBackoffStopsAtMaxRetryInterval(t *testing.T) {
+	b := newConnectionBackoff(20 * time.Second)
+	var longest time.Duration
+	for i := 0; i < 200; i++ {
+		longest = max(longest, b.Duration())
+	}
+	assert.LessOrEqual(t, longest, 20*time.Second)
+	assert.Greater(t, longest, 10*time.Second, "the wait must still grow")
+}

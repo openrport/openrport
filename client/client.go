@@ -41,7 +41,6 @@ import (
 const DialTimeout = 5 * 60 * time.Second
 const AuthTimeout = 30 * time.Second
 const MinConnectionBackoffWaitTime = 5 * time.Second
-const MaxConnectionBackoffWaitTime = 10 * 60 * time.Second
 const ServerReconnectRequestBackoffTime = 3 * 60 * time.Second
 const InitialConnectionRequestSendDelayJitterMilliseconds = 10000
 const SendRequestTimeout = 30 * time.Second
@@ -222,15 +221,21 @@ func (c *Client) keepAliveLoop(ctx context.Context) {
 	c.Logger.Debugf("keepAliveLoop finished")
 }
 
+// newConnectionBackoff returns the increasing wait time between connection attempts, up to
+// the configured max_retry_interval.
+func newConnectionBackoff(maxRetryInterval time.Duration) *backoff.Backoff {
+	return &backoff.Backoff{
+		Min:    MinConnectionBackoffWaitTime + time.Duration(rand.Intn(60)), //nolint:gosec // G404: timing jitter, not security-sensitive
+		Max:    maxRetryInterval,
+		Jitter: true,
+	}
+}
+
 func (c *Client) connectionLoop(ctx context.Context, withInitialSendRequestDelay bool) {
 	//connection loop!
 	var connerr error
 	switchbackChan := make(chan *sshClientConnection, 1)
-	backoff := &backoff.Backoff{
-		Min:    MinConnectionBackoffWaitTime + time.Duration(rand.Intn(60)), //nolint:gosec // G404: timing jitter, not security-sensitive
-		Max:    MaxConnectionBackoffWaitTime,
-		Jitter: true,
-	}
+	backoff := newConnectionBackoff(c.configHolder.Connection.MaxRetryInterval)
 
 	for c.isRunning() {
 		if connerr != nil {
