@@ -83,7 +83,7 @@ func WithRetryWhenBusy[R any](retryAbleFn func() (result R, err error), label st
 			sqlErr, ok := err.(sql.Error)
 			if ok && sqlErr.Code == sql.ErrBusy {
 				l.Debugf("%s: attempt %d: source err = %+v\n", label, attempt, err)
-				jitter := time.Duration((rand.Intn(100))) * time.Millisecond
+				jitter := time.Duration((rand.Intn(100))) * time.Millisecond //nolint:gosec // G404: timing jitter, not security-sensitive
 				time.Sleep(defaultDelayBetweenAttempts + jitter)
 			} else {
 				// a different error from database busy, so fail immediately

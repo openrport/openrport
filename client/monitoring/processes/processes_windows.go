@@ -38,7 +38,7 @@ func (ph *ProcessHandler) processes(systemMemorySize uint64) ([]*ProcStat, error
 	var result []*ProcStat
 	var updatedProcessCache = make(map[uint32]*winapi.SystemProcessInformation)
 	cmdLineRetrievalFailuresCount := 0
-	logicalCPUCount := uint8(runtime.NumCPU())
+	logicalCPUCount := uint8(runtime.NumCPU()) //nolint:gosec // G115: on Windows runtime.NumCPU counts one 64-bit affinity mask, so it is at most 64
 	windowByProcessId, err := ph.processCache.windowsEnumerator.Enumerate()
 	if err != nil {
 		ph.logger.Errorf("failed to list all windows by processId")
@@ -103,7 +103,7 @@ func (ph *ProcessHandler) processes(systemMemorySize uint64) ([]*ProcStat, error
 			Name:                   proc.ImageName.String(),
 			Cmdline:                cmdLine,
 			CPUAverageUsagePercent: float32(helper.RoundToTwoDecimalPlaces(cpuUsagePercent)),
-			RSS:                    uint64(proc.WorkingSetPrivateSize),
+			RSS:                    uint64(proc.WorkingSetPrivateSize), //nolint:gosec // G115: a working-set size is never negative
 			VMS:                    uint64(proc.VirtualSize),
 			MemoryUsagePercent:     float32(helper.RoundToTwoDecimalPlaces(memoryUsagePercent)),
 		}

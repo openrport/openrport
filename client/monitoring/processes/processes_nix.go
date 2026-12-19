@@ -372,7 +372,7 @@ func (ph *ProcessHandler) getProcessByPID(pid int) *process.Process {
 	p, exists := ph.processCache.monitoredProcessCache[pid]
 	if !exists {
 		p = &process.Process{
-			Pid: int32(pid),
+			Pid: int32(pid), //nolint:gosec // G115: Linux PIDs are at most 2^22
 		}
 	}
 	return p

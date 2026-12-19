@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pkg/sftp"
 
@@ -326,17 +327,19 @@ func (cl *ClientListener) receiveClientConnectionRequest(sshConn *ssh.ServerConn
 		return nil, nil, errors.New("received nil request from client")
 	}
 
+	// From here on return r with the error, so that the client gets the reason
+	// in the reply instead of waiting for a reply that never comes.
 	if r.Type != "new_connection" {
-		return nil, nil, errors.New("expecting connection request")
+		return nil, r, errors.New("expecting connection request")
 	}
 
 	if len(r.Payload) > int(cl.server.config.Server.MaxRequestBytesClient) {
-		return nil, nil, fmt.Errorf("request data exceeds the limit of %d bytes, actual size: %d", cl.server.config.Server.MaxRequestBytesClient, len(r.Payload))
+		return nil, r, fmt.Errorf("request data exceeds the limit of %d bytes, actual size: %d", cl.server.config.Server.MaxRequestBytesClient, len(r.Payload))
 	}
 
 	connRequest, err = chshare.DecodeConnectionRequest(r.Payload)
 	if err != nil {
-		return nil, nil, fmt.Errorf("invalid connection request: %s", err)
+		return nil, r, fmt.Errorf("invalid connection request: %s", err)
 	}
 
 	return connRequest, r, nil
@@ -358,6 +361,7 @@ func (cl *ClientListener) handleWebsocket(w http.ResponseWriter, req *http.Reque
 	// first request to be received must be a connection request
 	connRequest, r, err := cl.receiveClientConnectionRequest(sshConn, reqs, clientLog)
 	if err != nil {
+		clientLog.Errorf("rejecting client connection: %v", err)
 		cl.replyConnectionError(r, err)
 		return
 	}
@@ -453,7 +457,8 @@ func (cl *ClientListener) replyConnectionSuccess(r *ssh.Request, remotes []*mode
 
 func (cl *ClientListener) replyConnectionError(r *ssh.Request, err error) {
 	if r == nil {
-		cl.log().Errorf("failed to send connection reply with error due to nil request")
+		// e.g. no request arrived in time; the caller logs err
+		cl.log().Debugf("no connection request to reply to: %v", err)
 		return
 	}
 	if err == nil {
@@ -755,6 +760,10 @@ func (cl *ClientListener) handleOutputChannel(typ string, jobData []byte, client
 	}
 
 	data := make([]byte, 4096)
+	// head is the start of a UTF-8 character that the last read ended in. It is sent
+	// with the rest of the character: half a character reaches the UI as U+FFFD. If
+	// the output ends there, it is dropped; the job result has the whole output.
+	var head []byte
 	for {
 		n, err := stream.Read(data)
 		if err != nil {
@@ -765,15 +774,23 @@ func (cl *ClientListener) handleOutputChannel(typ string, jobData []byte, client
 			return err
 		}
 
+		out := append(head, data[:n]...)
+		k := incompleteUTF8Len(out)
+		head = append([]byte(nil), out[len(out)-k:]...)
+		out = out[:len(out)-k]
+		if len(out) == 0 {
+			continue
+		}
+
 		if ws != nil {
 			switch typ {
 			case models.ChannelStdout:
 				ocd.Result = &models.JobResult{
-					StdOut: string(data[:n]),
+					StdOut: string(out),
 				}
 			case models.ChannelStderr:
 				ocd.Result = &models.JobResult{
-					StdErr: string(data[:n]),
+					StdErr: string(out),
 				}
 			}
 			err := ws.WriteNonFinalJSON(ocd)
@@ -786,6 +803,20 @@ func (cl *ClientListener) handleOutputChannel(typ string, jobData []byte, client
 		}
 	}
 	return nil
+}
+
+// incompleteUTF8Len returns the length of the UTF-8 character that b ends in the middle
+// of, or 0 if b ends with a whole character or with bytes that are not UTF-8.
+func incompleteUTF8Len(b []byte) int {
+	for i := 1; i < utf8.UTFMax && i <= len(b); i++ {
+		if utf8.RuneStart(b[len(b)-i]) {
+			if utf8.FullRune(b[len(b)-i:]) {
+				return 0
+			}
+			return i
+		}
+	}
+	return 0
 }
 
 func (cl *ClientListener) handleReq(req *ssh.Request, clientLog *logger.Logger) {
@@ -815,15 +846,20 @@ func (cl *ClientListener) handleSessionChannel(stream ssh.Channel, clientLog *lo
 		return
 	}
 
-	if err := server.Serve(); err == io.EOF {
-		e := server.Close()
-		if e != nil {
-			clientLog.Errorf("failed to close sftp server: %v", e)
-		}
-		clientLog.Debugf("sftp client exited session.")
-	} else if err != nil {
-		clientLog.Errorf("sftp server completed with error: %v", err)
+	// Close the server, and with it the channel, however Serve ends. The client
+	// waits for the channel to close when it closes its sftp session. Serve
+	// returned io.EOF for a clean end before pkg/sftp v1.13.6 and returns nil
+	// since; only closing on io.EOF left every file upload hanging until the
+	// client reconnected (since rport 0.9.14).
+	err = server.Serve()
+	if closeErr := server.Close(); closeErr != nil && !errors.Is(closeErr, io.EOF) {
+		clientLog.Debugf("failed to close sftp server: %v", closeErr)
 	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		clientLog.Errorf("sftp server completed with error: %v", err)
+		return
+	}
+	clientLog.Debugf("sftp client exited session.")
 }
 
 func (cl *ClientListener) sendCapabilities(conn *ssh.ServerConn) {

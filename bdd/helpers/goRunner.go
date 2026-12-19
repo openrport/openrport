@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -77,8 +78,30 @@ func WaitForText(ctx context.Context, ch chan string, txt string) error {
 
 }
 
+// Run builds the given Go main file and starts the resulting binary.
+//
+// The binary is built first and executed directly instead of via "go run":
+// killing a "go run" process does not stop the program it spawned, which
+// left rportd/rport running after the tests and made later runs fail with
+// "address already in use".
 func Run(t *testing.T, pwd string, cmd string) (*exec.Cmd, chan string, chan string) {
-	rd := exec.Command("go", "run", cmd)
+	binDir, err := os.MkdirTemp("", "rport-bdd-")
+	assert.Nil(t, err)
+	t.Cleanup(func() {
+		// best effort: on Windows the binary may still be locked for a moment after Kill
+		_ = os.RemoveAll(binDir)
+	})
+
+	bin := filepath.Join(binDir, filepath.Base(filepath.Dir(cmd))) // e.g. "rportd"
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	build := exec.Command("go", "build", "-o", bin, cmd)
+	build.Dir = pwd
+	buildOut, err := build.CombinedOutput()
+	assert.Nil(t, err, "go build %s: %s", cmd, buildOut)
+
+	rd := exec.Command(bin)
 	rd.Dir = pwd
 
 	outPipe, err := rd.StdoutPipe()

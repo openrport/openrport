@@ -84,8 +84,15 @@ type CommandsConfig struct {
 	Deny          []string  `json:"deny" mapstructure:"deny"`
 	Order         [2]string `json:"order" mapstructure:"order"`
 
-	AllowRegexp []*regexp.Regexp `json:"allow_regexp"`
-	DenyRegexp  []*regexp.Regexp `json:"deny_regexp"`
+	// AllowRegexp and DenyRegexp are compiled from Allow and Deny on the client.
+	// They are left out of the JSON that goes to the server (and into its
+	// clients.db): since Go 1.21 a regexp.Regexp is encoded as its pattern
+	// string, before it was "{}", and neither side could decode the other's
+	// format, so clients and servers built with Go < 1.21 (rport 0.9.14 and
+	// earlier) and Go >= 1.21 could not connect, and a newer server could not
+	// read an older clients.db. Allow and Deny carry the patterns anyway.
+	AllowRegexp []*regexp.Regexp `json:"-"`
+	DenyRegexp  []*regexp.Regexp `json:"-"`
 }
 
 type ScriptsConfig struct {

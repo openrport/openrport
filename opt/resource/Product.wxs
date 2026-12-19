@@ -53,8 +53,11 @@
 		<!-- Set up ARPINSTALLLOCATION property (http://blogs.technet.com/b/alexshev/archive/2008/02/09/from-msi-to-wix-part-2.aspx) -->
 		<CustomAction Id="SetARPINSTALLLOCATION" Property="ARPINSTALLLOCATION" Value="[INSTALLDIR]" />
 
+		<!-- rport.exe is built with Go >= 1.21, which requires Windows 10 / Server 2016.
+		     Windows Installer reports VersionNT 603 on Windows 10 and later as well, so
+		     8.1 / 2012 R2 cannot be told apart here; this rejects everything older. -->
 		<Condition Message="!(loc.OS2Old)">
-			<![CDATA[Installed OR (VersionNT >= 600)]]>
+			<![CDATA[Installed OR (VersionNT >= 603)]]>
 		</Condition>
 
 		<!-- Determine the directory of a previous installation (if one exists). If not INSTALLDIR stays empty -->

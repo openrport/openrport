@@ -109,13 +109,44 @@ func TestHandleOutputChannel(t *testing.T) {
 	}
 }
 
+func TestHandleOutputChannelKeepsCharactersWhole(t *testing.T) {
+	log := logger.NewLogger("client-listener-test", logger.LogOutput{File: os.Stdout}, logger.LogLevelDebug)
+	cl := &ClientListener{server: &Server{uiJobWebSockets: ws.NewWebSocketCache()}}
+	mockConn := &connMock{}
+	cl.server.uiJobWebSockets.Set("test-jid", ws.NewConcurrentWebSocket(mockConn, log))
+	jobData, err := json.Marshal(models.Job{JID: "test-jid"})
+	require.NoError(t, err)
+
+	reader, writer := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		done <- cl.handleOutputChannel(models.ChannelStdout, jobData, log, reader)
+	}()
+
+	// "測試" is e6 b8 ac e8 a9 a6 in UTF-8; the reads cut both characters
+	for _, part := range []string{"a\xe6", "\xb8\xac\xe8\xa9", "\xa6b"} {
+		_, err := writer.Write([]byte(part))
+		require.NoError(t, err)
+	}
+	require.NoError(t, writer.Close())
+	require.NoError(t, <-done)
+
+	var got []string
+	for _, w := range mockConn.Writes {
+		got = append(got, w.(outputChannelData).Result.StdOut)
+	}
+	assert.Equal(t, []string{"a", "測", "試b"}, got)
+}
+
 type connMock struct {
 	ws.Conn
 
 	LastWrite interface{}
+	Writes    []interface{}
 }
 
 func (c *connMock) WriteJSON(data interface{}) error {
 	c.LastWrite = data
+	c.Writes = append(c.Writes, data)
 	return nil
 }

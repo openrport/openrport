@@ -305,7 +305,7 @@ func (al *APIListener) uploadRequestFromRequest(req *http.Request) (ur *UploadRe
 		UploadedFile: &models.UploadedFile{},
 	}
 
-	err = req.ParseMultipartForm(uploadBufSize)
+	err = req.ParseMultipartForm(uploadBufSize) //nolint:gosec // G120: body is capped by middleware.MaxBytes(MaxFilePushSize) in api_router.go
 	if err != nil {
 		return nil, &errors2.APIError{
 			Err:        err,

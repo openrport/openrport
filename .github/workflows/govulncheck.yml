@@ -1,0 +1,35 @@
+name: govulncheck
+on:
+  push:
+  pull_request:
+  schedule:
+    # weekly: new advisories are published without any change in this repo
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          # always use the latest patch release, it carries the standard library fixes
+          check-latest: true
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+
+      - name: Scan rportd and rport (linux)
+        run: govulncheck ./...
+
+      - name: Scan rport (windows)
+        # rportd needs cgo (sqlite) and is not built for windows
+        run: GOOS=windows govulncheck ./cmd/rport/...

@@ -65,6 +65,9 @@ For the client almost all operating systems are supported, and we provide binari
 and Microsoft Windows.
 Also, the server can run on any operating system supported by the golang compiler. At the moment we provide server
 binaries only for Linux X64 because this is the ideal platform for running it securely and cost-effective.
+The binaries are built with Go 1.27, which requires at least Windows 10 / Windows Server 2016, macOS 13 Ventura
+and Linux kernel 3.2 (see [Go minimum requirements](https://go.dev/wiki/MinimumRequirements)).
+On older systems use rport 0.9.14 or earlier.
 
 ![Rport Principle](https://raw.githubusercontent.com/openrport/openrport/master/docs/static/images/rport-principle.svg 'Rport Principle')
 

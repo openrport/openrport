@@ -129,12 +129,15 @@ func TestUpdates(t *testing.T) {
 				tc.Interval = time.Hour
 			}
 			updates := New(logger, tc.Interval)
-			updates.Start(ctx)
 
 			mockConn := &mockSSHConn{
 				requests: make(chan mockSSHRequest, tc.NumRequests),
 			}
+			// Set the connection before Start: otherwise the first status can be
+			// sent while there is no connection yet, and the next one only comes
+			// after tc.Interval (an hour by default), so the test hangs.
 			updates.SetConn(mockConn)
+			updates.Start(ctx)
 
 			if tc.NumRequests == 0 {
 				tc.NumRequests = 1

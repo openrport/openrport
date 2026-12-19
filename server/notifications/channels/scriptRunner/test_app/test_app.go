@@ -33,7 +33,7 @@ func main() {
 		fmt.Println(err)
 	}
 
-	err = os.WriteFile("out.json", serialized, os.ModePerm)
+	err = os.WriteFile("out.json", serialized, os.ModePerm) //nolint:gosec // G306: test helper output file
 	if err != nil {
 		fmt.Println(err)
 	}

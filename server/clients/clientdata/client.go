@@ -24,7 +24,7 @@ func CopyAttrsToClient(attributes models.Attributes, client *Client) {
 	client.Tags = attributes.Tags
 }
 
-func CopyClientsToAttrs(client Client, attributes *models.Attributes) { //nolint:govet
+func CopyClientsToAttrs(client *Client, attributes *models.Attributes) {
 	attributes.Labels = client.Labels
 	attributes.Tags = client.Tags
 }
@@ -644,8 +644,10 @@ func (c *Client) CalculateConnectionState() ConnectionState {
 	return Disconnected
 }
 
+// calculateConnectionStateUnlocked is CalculateConnectionState for callers that already hold flock.
+// Re-acquiring the RWMutex read lock while holding it deadlocks once a writer is queued.
 func (c *Client) calculateConnectionStateUnlocked() ConnectionState {
-	if c.DisconnectedAt != nil {
+	if c.DisconnectedAt == nil {
 		return Connected
 	}
 	return Disconnected
@@ -681,7 +683,7 @@ func (c *Client) UserGroupHasAccessViaClientGroup(userGroups []string, allClient
 func (c *Client) GetAttributes() models.Attributes {
 	attr := models.Attributes{}
 	c.flock.RLock()
-	CopyClientsToAttrs(*c, &attr) //nolint:govet
+	CopyClientsToAttrs(c, &attr)
 	c.flock.RUnlock()
 	return attr
 }

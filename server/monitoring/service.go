@@ -59,7 +59,9 @@ func (s *monitoringService) SaveMeasurementUpdateTimestamp(ctx context.Context, 
 
 func (s *monitoringService) SaveMeasurement(ctx context.Context, measurement *models.Measurement) error {
 	ts := time.Now()
-	defer s.L.Debugf("client %s measurement saved in %s", measurement.ClientID, time.Since(ts))
+	defer func() {
+		s.L.Debugf("client %s measurement saved in %s", measurement.ClientID, time.Since(ts))
+	}()
 	return s.DBProvider.CreateMeasurement(ctx, measurement)
 }
 

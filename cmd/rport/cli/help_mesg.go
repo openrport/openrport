@@ -1,5 +1,6 @@
 package cli
 
+//nolint:gosec // G101: example URL in the help text, not a credential
 var ClientHelp = `
   Usage: rport [options] [<server> [remote] [remote] [remote] ...]
 

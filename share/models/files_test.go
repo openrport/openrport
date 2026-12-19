@@ -253,7 +253,27 @@ func TestUploadedFileFromMultipartRequest(t *testing.T) {
 					"dfasdf",
 				},
 			},
-			wantErr: `failed to parse file mode value dfasdf: strconv.ParseInt: parsing "dfasdf": invalid syntax`,
+			wantErr: `failed to parse file mode value dfasdf: strconv.ParseUint: parsing "dfasdf": invalid syntax`,
+		},
+		{
+			name: "file_mode_keeps_only_permission_bits",
+			formParts: map[string][]string{
+				"mode": {
+					"40000755", // os.ModeSetuid | 0755
+				},
+			},
+			wantUploadedFile: &UploadedFile{
+				DestinationFileMode: os.FileMode(0755),
+			},
+		},
+		{
+			name: "negative_file_mode",
+			formParts: map[string][]string{
+				"mode": {
+					"-1",
+				},
+			},
+			wantErr: `failed to parse file mode value -1: strconv.ParseUint: parsing "-1": invalid syntax`,
 		},
 	}
 

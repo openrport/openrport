@@ -801,8 +801,17 @@ func (s *ClientServiceProvider) StartTunnel(
 
 	ctx := client.GetContext()
 	if remote.AutoClose > 0 {
-		// no need to cancel the ctx since it will be canceled by parent ctx or after given timeout
-		ctx, _ = context.WithTimeout(ctx, remote.AutoClose) // nolint: govet
+		// On success the ctx is intentionally not canceled here: reaching the
+		// AutoClose deadline is what closes the tunnel (see
+		// cleanupOnAutoCloseDeadlineExceeded), and the parent client ctx covers
+		// disconnects. Only release it early if the tunnel fails to start.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, remote.AutoClose)
+		defer func() {
+			if err != nil {
+				cancel()
+			}
+		}()
 	}
 
 	startTunnelProxy := s.tunnelProxyConfig.Enabled && remote.HTTPProxy

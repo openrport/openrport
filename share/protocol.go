@@ -42,7 +42,7 @@ func DecodeConnectionRequest(b []byte) (*ConnectionRequest, error) {
 	c := &ConnectionRequest{}
 	err := json.Unmarshal(b, c)
 	if err != nil {
-		return nil, fmt.Errorf("Invalid JSON config")
+		return nil, fmt.Errorf("invalid JSON config: %w", err)
 	}
 	return c, nil
 }

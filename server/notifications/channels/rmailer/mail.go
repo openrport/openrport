@@ -116,10 +116,23 @@ func (rm rMailer) buildClient() (*mail.Client, error) {
 		mail.WithHELO(rm.config.Domain),
 	}
 
+	// Same meaning as for the 2FA e-mails and chconfig.SMTPConfig.Validate:
+	// "secure" is implicit TLS (e.g. port 465), otherwise STARTTLS is used if
+	// the server offers it.
 	if rm.config.TLS {
-		options = append(options, mail.WithTLSPolicy(mail.TLSMandatory))
+		options = append(options, mail.WithSSL())
 	} else {
-		options = append(options, mail.WithTLSPolicy(mail.NoTLS))
+		options = append(options, mail.WithTLSPolicy(mail.TLSOpportunistic))
+	}
+
+	if rm.config.AuthType == AuthTypeUserPass {
+		// PLAIN, like chconfig.SMTPConfig.Validate. go-mail does not send the
+		// credentials over an unencrypted connection, except to localhost.
+		options = append(options,
+			mail.WithSMTPAuth(mail.SMTPAuthPlain),
+			mail.WithUsername(rm.config.AuthUserPass.User),
+			mail.WithPassword(rm.config.AuthUserPass.Pass),
+		)
 	}
 
 	if rm.config.NoNoop {
@@ -153,6 +166,16 @@ func (rm rMailer) enqueueSend(ctx context.Context, to []string, subject string, 
 type AuthUserPass struct {
 	User string
 	Pass string
+}
+
+// String hides the password, so that logging a Config (the server logs it at
+// debug level) does not leak it.
+func (a AuthUserPass) String() string {
+	pass := ""
+	if a.Pass != "" {
+		pass = "******"
+	}
+	return fmt.Sprintf("{%s %s}", a.User, pass)
 }
 
 func NewRMailer(config Config, l *logger.Logger) Mailer {
@@ -208,13 +231,19 @@ func ConfigFromSMTPConfig(config chconfig.SMTPConfig) (Config, error) {
 		return Config{}, fmt.Errorf("can't parse email from SMTP config")
 	}
 
+	// Authenticate only if credentials are configured, as chconfig.SMTPConfig.Validate does.
+	authType := AuthTypeNone
+	if config.AuthUsername != "" || config.AuthPassword != "" {
+		authType = AuthTypeUserPass
+	}
+
 	return Config{
 		Host:     host,
 		Port:     port,
 		Domain:   emailSplit[1],
 		From:     config.SenderEmail,
 		TLS:      config.Secure,
-		AuthType: AuthTypeUserPass,
+		AuthType: authType,
 		AuthUserPass: AuthUserPass{
 			User: config.AuthUsername,
 			Pass: config.AuthPassword,

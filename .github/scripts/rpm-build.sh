@@ -9,8 +9,11 @@ set -e
 
 INPUT_ARCH=$1
 BIN_FILE=$(pwd)/dist/rport_linux_${INPUT_ARCH}/rport
+# GoReleaser v2 dist dirs: amd64_v1, arm64_v8.0, 386_sse2
 DST_ARCH=${INPUT_ARCH//amd64_v1/x86_64}
+DST_ARCH=${DST_ARCH//386_sse2/386}
 DST_ARCH=${DST_ARCH//386/i686}
+DST_ARCH=${DST_ARCH//arm64_v8.0/arm64}
 DST_ARCH=${DST_ARCH//arm64/aarch64}
 
 if [ -e ${BIN_FILE} ]; then
@@ -104,13 +107,27 @@ if id "\${RPORT_USER}" >/dev/null 2>&1; then
 else
   useradd -r -d /var/lib/rport -M -s /bin/false -U -c "System user for rport" "\$RPORT_USER"
 fi
+# On an upgrade, remember to start the new version if the old one is running.
+if [ "\$1" -gt 1 ] && systemctl is-active --quiet rport.service; then
+  touch /run/rport-restart-after-upgrade
+fi
 
 %post
 systemctl daemon-reload
 systemctl enable rport.service
 
 %preun
-systemctl stop rport.service || true
+if [ "\$1" -eq 0 ]; then
+  systemctl stop rport.service || true
+fi
+
+%posttrans
+# Packages up to 0.9.14 stop the service in their %preun script, which runs after the
+# %post script of the new version. Without this it stays stopped.
+if [ -e /run/rport-restart-after-upgrade ]; then
+  rm -f /run/rport-restart-after-upgrade
+  systemctl restart rport.service || true
+fi
 
 %changelog
 * $(date) RealVNC Ltd. <developers@rport.io> - ${VERSION}-1

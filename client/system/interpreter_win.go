@@ -43,7 +43,7 @@ func (i Interpreter) getInterpreterAbsolutePath(interpreter string) (absInterpre
 	path := os.Getenv("path")
 	for _, dir := range filepath.SplitList(path) {
 		absInterpreterPath := filepath.Join(dir, interpreter)
-		d, err := os.Stat(absInterpreterPath)
+		d, err := os.Stat(absInterpreterPath) //nolint:gosec // G703: looks for cmd, powershell or tacoscript in the client's own PATH
 		if err != nil || d.IsDir() {
 			continue
 		}

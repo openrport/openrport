@@ -14,9 +14,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/text/encoding"
+	"golang.org/x/text/transform"
 
 	"github.com/openrport/openrport/client/system"
 	"github.com/openrport/openrport/share/comm"
@@ -26,6 +28,19 @@ import (
 var (
 	summaryStart = []byte("<summary>")
 	summaryEnd   = []byte("</summary>")
+)
+
+// maxCmdResultBytes limits how large a finished job may be when it is encoded for the
+// server. It goes out as one SSH request, and golang.org/x/crypto/ssh closes the
+// connection for a packet above 256 KB. The difference is room for the other fields of
+// the packet.
+const maxCmdResultBytes = 250 * 1024
+
+// cmdResultRetryInterval is how often a finished job checks for a new connection, and
+// maxCmdResultSendErrors is after how many lost connections it gives up.
+const (
+	cmdResultRetryInterval = time.Second
+	maxCmdResultSendErrors = 5
 )
 
 // now is used to stub time.Now in tests
@@ -81,25 +96,34 @@ func (c *Client) HandleRunCmdRequest(ctx context.Context, reqPayload []byte) (*c
 	limitedStdErrCh := ioutil.Discard
 	closeStreamChannels := func() {}
 	if job.StreamResult {
-		stdOutCh, reqs, err := c.getConn().OpenChannel(models.ChannelStdout, reqPayload)
+		conn := c.getConn()
+		if conn == nil {
+			c.rmScript(scriptPath)
+			return nil, errors.New("not connected to the server")
+		}
+
+		stdOutCh, reqs, err := conn.OpenChannel(models.ChannelStdout, reqPayload)
 		go ssh.DiscardRequests(reqs)
 		if err != nil {
+			c.rmScript(scriptPath)
 			return nil, err
 		}
 		limitedStdOutCh = &LimitedWriter{
 			Writer:  stdOutCh,
-			Decoder: decoder,
+			Decoder: encoding.GetOutputDecoder(),
 			Limit:   c.configHolder.RemoteCommands.SendBackLimit,
 		}
 
-		stdErrCh, reqs, err := c.getConn().OpenChannel(models.ChannelStderr, reqPayload)
+		stdErrCh, reqs, err := conn.OpenChannel(models.ChannelStderr, reqPayload)
 		go ssh.DiscardRequests(reqs)
 		if err != nil {
+			stdOutCh.Close()
+			c.rmScript(scriptPath)
 			return nil, err
 		}
 		limitedStdErrCh = &LimitedWriter{
 			Writer:  stdErrCh,
-			Decoder: decoder,
+			Decoder: encoding.GetOutputDecoder(),
 			Limit:   c.configHolder.RemoteCommands.SendBackLimit,
 		}
 
@@ -184,13 +208,13 @@ func (c *Client) HandleRunCmdRequest(ctx context.Context, reqPayload []byte) (*c
 		}
 
 		// send the filled job to the server
-		jobBytes, err := json.Marshal(job)
+		jobBytes, err := encodeCmdResult(job, maxCmdResultBytes)
 		if err != nil {
 			c.Errorf("failed to send command result for [jid=%q,pid=%d]: failed to encode job result: %s", job.JID, cmd.Process.Pid, err)
 			return
 		}
 		c.Debugf("sending job to server: %v", job)
-		_, _, err = c.getConn().SendRequest(comm.RequestTypeCmdResult, false, jobBytes)
+		err = c.sendCmdResult(ctx, jobBytes)
 		if err != nil {
 			c.Errorf("failed to send command result to server[jid=%q,pid=%d]: %s", job.JID, cmd.Process.Pid, err)
 		}
@@ -202,6 +226,90 @@ func (c *Client) HandleRunCmdRequest(ctx context.Context, reqPayload []byte) (*c
 		Pid:       cmd.Process.Pid,
 		StartedAt: startedAt,
 	}, nil
+}
+
+// sendCmdResult sends a finished job to the server. A command can outlast the connection
+// it was started through, for example when the server restarts, so this waits until the
+// client is connected again.
+func (c *Client) sendCmdResult(ctx context.Context, jobBytes []byte) error {
+	var lostConn ssh.Conn
+	sendErrors := 0
+	for {
+		if conn := c.getConn(); conn != nil && conn != lostConn {
+			_, _, err := conn.SendRequest(comm.RequestTypeCmdResult, false, jobBytes)
+			if err == nil {
+				return nil
+			}
+			sendErrors++
+			if sendErrors == maxCmdResultSendErrors {
+				return err
+			}
+			c.Infof("connection lost, will send the command result when connected again: %s", err)
+			lostConn = conn
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(cmdResultRetryInterval):
+		}
+	}
+}
+
+// encodeCmdResult encodes a finished job in at most limit bytes. If the output does not
+// fit, it is shortened at the end and the job's error says so, like for an output above
+// send_back_limit. The live output is not affected.
+func encodeCmdResult(job models.Job, limit int) ([]byte, error) {
+	jobBytes, err := json.Marshal(job)
+	if err != nil || len(jobBytes) <= limit || job.Result == nil {
+		return jobBytes, err
+	}
+
+	result := *job.Result
+	if job.Error != "" {
+		job.Error += ", "
+	}
+	job.Error += fmt.Sprintf("output shortened: a job result is limited to %d KB", limit/1024)
+	job.Result = &models.JobResult{}
+	withoutOutput, err := json.Marshal(job)
+	if err != nil {
+		return nil, err
+	}
+	room := limit - len(withoutOutput)
+	if room < 0 {
+		return nil, fmt.Errorf("job needs %d bytes without its output, limit is %d", len(withoutOutput), limit)
+	}
+
+	// a long stdout must not push out the summary and the error messages
+	var used, stdOutSize int
+	job.Result.Summary, used = jsonPrefix(result.Summary, room/4)
+	room -= used
+	_, stdOutSize = jsonPrefix(result.StdOut, room)
+	job.Result.StdErr, used = jsonPrefix(result.StdErr, max(room/2, room-stdOutSize))
+	room -= used
+	job.Result.StdOut, _ = jsonPrefix(result.StdOut, room)
+
+	return json.Marshal(job)
+}
+
+// jsonPrefix returns the longest start of s that takes at most limit bytes in a JSON
+// string, and how many bytes that is.
+func jsonPrefix(s string, limit int) (string, int) {
+	size := 0
+	for i, r := range s {
+		n := utf8.RuneLen(r)
+		switch {
+		case r == '"' || r == '\\' || r == '\n' || r == '\r' || r == '\t':
+			n = 2
+		case r < ' ' || r == '<' || r == '>' || r == '&' || r == '\u2028' || r == '\u2029' || r == utf8.RuneError:
+			n = 6 // \u003c; for an invalid byte, only some Go versions write \ufffd
+		}
+		if size+n > limit {
+			return s[:i], size
+		}
+		size += n
+	}
+	return s, size
 }
 
 func (c *Client) buildErrText(execErr error, stdOut, stdErr *CapacityBuffer) string {
@@ -346,10 +454,15 @@ func (s *SummaryBuffer) GetSummary() []byte {
 func (s *SummaryBuffer) process(r io.Reader) {
 	defer close(s.done)
 
-	scanner := bufio.NewScanner(r)
+	// Not a bufio.Scanner: that gives up on a line above 64 KB. Nothing would read the
+	// pipe any more, and the command would block while it writes its output.
+	reader := bufio.NewReaderSize(r, 64*1024)
 	insideSummary := false
-	for scanner.Scan() {
-		line := scanner.Bytes()
+	for {
+		line, isPrefix, err := reader.ReadLine()
+		if err != nil {
+			return
+		}
 		for len(line) > 0 {
 			if insideSummary {
 				idx := bytes.Index(bytes.ToLower(line), summaryEnd)
@@ -371,7 +484,7 @@ func (s *SummaryBuffer) process(r io.Reader) {
 				}
 			}
 		}
-		if insideSummary {
+		if insideSummary && !isPrefix {
 			s.write([]byte("\n"))
 		}
 	}
@@ -391,20 +504,35 @@ func (s *SummaryBuffer) write(data []byte) {
 	s.summary.Write(data)
 }
 
+// LimitedWriter writes to Writer, decoded to UTF-8 if Decoder is set, until Limit bytes
+// are written or Writer fails. It never returns an error: it carries the live output of a
+// command, and an error would end the command when the connection is lost. The output is
+// still in the job result.
 type LimitedWriter struct {
 	io.Writer
 	Decoder *encoding.Decoder
 	Limit   int
+
+	// undecoded is the start of a character that the last Write ended in, such as the
+	// first byte of a two-byte Big5 character. It is decoded with the rest of the
+	// character in the next Write.
+	undecoded []byte
 }
 
 func (w *LimitedWriter) Write(p []byte) (int, error) {
 	originalLen := len(p)
 	if w.Decoder != nil {
-		newP, err := w.Decoder.Bytes(p)
-		if err != nil {
-			return 0, err
+		src := p
+		if len(w.undecoded) > 0 {
+			src = append(w.undecoded, p...)
 		}
-		p = newP
+		decoded, n, err := decodeWholeCharacters(w.Decoder, src)
+		if err != nil {
+			w.Limit = 0
+			return originalLen, nil
+		}
+		w.undecoded = append([]byte(nil), src[n:]...)
+		p = decoded
 	}
 	toWrite := len(p)
 	if w.Limit < toWrite {
@@ -416,7 +544,32 @@ func (w *LimitedWriter) Write(p []byte) (int, error) {
 	n, err := w.Writer.Write(p[:toWrite])
 	w.Limit -= n
 	if err != nil {
-		return n, err
+		w.Limit = 0
 	}
 	return originalLen, nil
+}
+
+// decodeWholeCharacters decodes src up to a character that src ends in the middle of,
+// and returns the result and how many bytes of src it used.
+func decodeWholeCharacters(d *encoding.Decoder, src []byte) ([]byte, int, error) {
+	// a byte decodes to at most 3 bytes of UTF-8 (U+FFFD for an invalid byte)
+	dst := make([]byte, 3*len(src)+utf8.UTFMax)
+	var decoded []byte
+	used := 0
+	for {
+		nDst, nSrc, err := d.Transform(dst, src[used:], false)
+		decoded = append(decoded, dst[:nDst]...)
+		used += nSrc
+		switch err {
+		case transform.ErrShortDst:
+			if nDst == 0 && nSrc == 0 {
+				dst = make([]byte, 2*len(dst))
+			}
+		case transform.ErrShortSrc:
+			// the rest is the start of a character
+			return decoded, used, nil
+		default:
+			return decoded, used, err
+		}
+	}
 }

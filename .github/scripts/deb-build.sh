@@ -13,8 +13,11 @@ DEBIAN_FRONTEND=noninteractive sudo apt-get install -y lintian
 
 INPUT_ARCH=$1
 BIN_FILE=./dist/rport_linux_${INPUT_ARCH}/rport
+# GoReleaser v2 dist dirs: amd64_v1, arm64_v8.0, 386_sse2, arm_7
 DST_ARCH=${INPUT_ARCH//amd64_v1/amd64}
+DST_ARCH=${DST_ARCH//arm64_v8.0/arm64}
 DST_ARCH=${DST_ARCH//arm_7/armhf}
+DST_ARCH=${DST_ARCH//386_sse2/386}
 DST_ARCH=${DST_ARCH//386/i386}
 
 if [ -e ${BIN_FILE} ]; then
@@ -135,6 +138,11 @@ chown "\$RPORT_USER" /var/lib/rport
 chown "\$RPORT_USER" /var/log/rport
 systemctl daemon-reload
 deb-systemd-invoke enable rport.service
+# On an upgrade, run the new version. Packages up to 0.9.14 stop the service in their
+# prerm script, and without this it stays stopped.
+if [ "\$1" = "configure" ] && [ -n "\$2" ]; then
+  deb-systemd-invoke restart rport.service || true
+fi
 EOF
 chmod 0555 ${PKG_ROOT}/DEBIAN/postinst
 
@@ -147,7 +155,10 @@ cat <<EOF >${PKG_ROOT}/DEBIAN/prerm
 # pre remove script for rport (client)
 #
 set -e
-deb-systemd-invoke stop rport.service || true
+# An upgrade restarts the service in postinst.
+if [ "\$1" = "remove" ]; then
+  deb-systemd-invoke stop rport.service || true
+fi
 # Looking for user removal? We don't do that to not leave files without owners behind.
 EOF
 chmod 0555 ${PKG_ROOT}/DEBIAN/prerm

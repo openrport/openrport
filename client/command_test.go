@@ -3,8 +3,13 @@ package chclient
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/ianaindex"
 
@@ -694,4 +700,278 @@ func TestLimitedWriter(t *testing.T) {
 			assert.Equal(t, tc.Expected, result.String())
 		})
 	}
+}
+
+type writesRecorder struct {
+	writes []string
+}
+
+func (r *writesRecorder) Write(p []byte) (int, error) {
+	r.writes = append(r.writes, string(p))
+	return len(p), nil
+}
+
+func TestLimitedWriterKeepsCharactersWhole(t *testing.T) {
+	big5, err := ianaindex.IANA.Encoding("big5")
+	require.NoError(t, err)
+	result := &writesRecorder{}
+	w := &LimitedWriter{Writer: result, Decoder: big5.NewDecoder(), Limit: 100}
+
+	// "a測試b" is 61 b4 fa b8 d5 62 in Big5; the writes cut both characters in two
+	for _, part := range [][]byte{{0x61, 0xb4}, {0xfa, 0xb8}, {0xd5, 0x62}} {
+		n, err := w.Write(part)
+		require.NoError(t, err)
+		assert.Equal(t, len(part), n)
+	}
+
+	assert.Equal(t, []string{"a", "測", "試b"}, result.writes)
+}
+
+func TestSummaryBufferReadsOnAfterLongLine(t *testing.T) {
+	b := NewSummaryBuffer()
+
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		for _, i := range []string{strings.Repeat("a", 200_000), "\n", "<summary>ok</summary>\n"} {
+			_, err := b.Write([]byte(i))
+			assert.NoError(t, err)
+		}
+	}()
+
+	select {
+	case <-written:
+	case <-time.After(5 * time.Second):
+		t.Fatal("writing blocks: nothing reads the output any more")
+	}
+	b.Stop()
+	assert.Equal(t, "ok", string(b.GetSummary()))
+}
+
+type brokenWriter struct {
+	writes int
+}
+
+func (w *brokenWriter) Write([]byte) (int, error) {
+	w.writes++
+	return 0, io.EOF
+}
+
+// An error from the live output would end the command.
+func TestLimitedWriterIgnoresLostConnection(t *testing.T) {
+	broken := &brokenWriter{}
+	w := &LimitedWriter{Writer: broken, Limit: 100}
+
+	for i := 0; i < 3; i++ {
+		n, err := w.Write([]byte("output"))
+		require.NoError(t, err)
+		assert.Equal(t, len("output"), n)
+	}
+	assert.Equal(t, 1, broken.writes)
+}
+
+func TestEncodeCmdResult(t *testing.T) {
+	const limit = 10_000
+	testCases := []struct {
+		name       string
+		result     models.JobResult
+		jobError   string
+		shortened  bool
+		wholeErr   bool
+		wholeSum   bool
+		wantJobErr string
+	}{
+		{
+			name:     "fits",
+			result:   models.JobResult{StdOut: "out", StdErr: "err", Summary: "sum"},
+			wholeErr: true,
+			wholeSum: true,
+		},
+		{
+			name:       "long stdout keeps stderr and summary",
+			result:     models.JobResult{StdOut: strings.Repeat("0123456789\n", 5000), StdErr: "exit status 3", Summary: "sum"},
+			shortened:  true,
+			wholeErr:   true,
+			wholeSum:   true,
+			wantJobErr: "output shortened: a job result is limited to 9 KB",
+		},
+		{
+			name:       "long stderr, short stdout",
+			result:     models.JobResult{StdOut: "out", StdErr: strings.Repeat("error ", 5000)},
+			jobError:   "exit status 1",
+			shortened:  true,
+			wholeSum:   true,
+			wantJobErr: "exit status 1, output shortened: a job result is limited to 9 KB",
+		},
+		{
+			name:       "both long",
+			result:     models.JobResult{StdOut: strings.Repeat("out ", 5000), StdErr: strings.Repeat("err ", 5000), Summary: strings.Repeat("sum ", 5000)},
+			shortened:  true,
+			wantJobErr: "output shortened: a job result is limited to 9 KB",
+		},
+		{
+			name:       "characters that JSON escapes",
+			result:     models.JobResult{StdOut: strings.Repeat("<a href=\"x\">\\&\x00\x1b[0m\t\r\n\u2028", 2000)},
+			shortened:  true,
+			wholeErr:   true,
+			wholeSum:   true,
+			wantJobErr: "output shortened: a job result is limited to 9 KB",
+		},
+		{
+			name:       "multi-byte characters",
+			result:     models.JobResult{StdOut: strings.Repeat("第一行測試輸出\n", 2000)},
+			shortened:  true,
+			wholeErr:   true,
+			wholeSum:   true,
+			wantJobErr: "output shortened: a job result is limited to 9 KB",
+		},
+		{
+			name:       "invalid UTF-8",
+			result:     models.JobResult{StdOut: strings.Repeat("\xb4\xfaab", 5000)},
+			shortened:  true,
+			wholeErr:   true,
+			wholeSum:   true,
+			wantJobErr: "output shortened: a job result is limited to 9 KB",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := tc.result
+			job := models.Job{JID: "1", Command: "/usr/bin/cmd", Status: models.JobStatusSuccessful, Error: tc.jobError, Result: &in}
+
+			b, err := encodeCmdResult(job, limit)
+
+			require.NoError(t, err)
+			assert.LessOrEqual(t, len(b), limit)
+			var got models.Job
+			require.NoError(t, json.Unmarshal(b, &got))
+			assert.Equal(t, "1", got.JID)
+			assert.Equal(t, models.JobStatusSuccessful, got.Status)
+			assert.Equal(t, tc.wantJobErr, got.Error)
+			if tc.shortened {
+				assert.Greater(t, len(b), limit/2, "more of the output would have fitted")
+			} else {
+				assert.Equal(t, tc.result, *got.Result)
+			}
+			valid := strings.ToValidUTF8(tc.result.StdOut, "\ufffd\ufffd")
+			assert.True(t, strings.HasPrefix(valid, strings.ToValidUTF8(got.Result.StdOut, "\ufffd")), "not the start of stdout")
+			assert.True(t, strings.HasPrefix(tc.result.StdErr, got.Result.StdErr), "not the start of stderr")
+			if tc.wholeErr {
+				assert.Equal(t, tc.result.StdErr, got.Result.StdErr)
+			}
+			if tc.wholeSum {
+				assert.Equal(t, tc.result.Summary, got.Result.Summary)
+			}
+			assert.Equal(t, tc.result, in, "the job of the caller must not change")
+		})
+	}
+}
+
+// The largest result must pass through a real SSH connection.
+func TestLargestCmdResultFitsIntoSSHPacket(t *testing.T) {
+	job := models.Job{JID: "1", Result: &models.JobResult{StdOut: strings.Repeat("0123456789", 100_000)}}
+	b, err := encodeCmdResult(job, maxCmdResultBytes)
+	require.NoError(t, err)
+	assert.Greater(t, len(b), maxCmdResultBytes-100)
+
+	clientConn, requests := newSSHPair(t)
+	_, _, err = clientConn.SendRequest(comm.RequestTypeCmdResult, false, b)
+	require.NoError(t, err)
+	// the connection still works after it
+	_, _, err = clientConn.SendRequest(comm.RequestTypePing, false, nil)
+	require.NoError(t, err)
+
+	for _, want := range []int{len(b), 0} {
+		select {
+		case r := <-requests:
+			require.NotNil(t, r, "connection closed")
+			assert.Len(t, r.Payload, want)
+		case <-time.After(5 * time.Second):
+			t.Fatal("request not received")
+		}
+	}
+}
+
+// newSSHPair connects an SSH client and server in memory and returns the client side
+// and the global requests that the server receives.
+func newSSHPair(t *testing.T) (ssh.Conn, <-chan *ssh.Request) {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	signer, err := ssh.NewSignerFromKey(key)
+	require.NoError(t, err)
+	serverConfig := &ssh.ServerConfig{NoClientAuth: true}
+	serverConfig.AddHostKey(signer)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { listener.Close() })
+	serverRequests := make(chan (<-chan *ssh.Request), 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		_, _, requests, err := ssh.NewServerConn(conn, serverConfig)
+		if err == nil {
+			serverRequests <- requests
+		}
+	}()
+
+	conn, err := net.Dial("tcp", listener.Addr().String())
+	require.NoError(t, err)
+	clientConn, _, _, err := ssh.NewClientConn(conn, "", &ssh.ClientConfig{HostKeyCallback: ssh.FixedHostKey(signer.PublicKey())})
+	require.NoError(t, err)
+	t.Cleanup(func() { clientConn.Close() })
+	return clientConn, <-serverRequests
+}
+
+func TestSendCmdResultWaitsForConnection(t *testing.T) {
+	c := Client{Logger: testLog}
+	sent := make(chan error, 1)
+	go func() { sent <- c.sendCmdResult(context.Background(), []byte("result")) }()
+
+	// not connected yet, then on a connection that is lost while sending
+	time.Sleep(50 * time.Millisecond)
+	lost := test.NewConnMock()
+	lost.ReturnErr = io.EOF
+	c.setConn(lost)
+	assert.Eventually(t, func() bool {
+		name, _, _ := lost.InputSendRequest()
+		return name == comm.RequestTypeCmdResult
+	}, 5*time.Second, 10*time.Millisecond)
+	c.setConn(nil)
+
+	connected := test.NewConnMock()
+	c.setConn(connected)
+	select {
+	case err := <-sent:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("result not sent")
+	}
+	_, _, payload := connected.InputSendRequest()
+	assert.Equal(t, "result", string(payload))
+}
+
+func TestSendCmdResultStopsWithClient(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c := Client{Logger: testLog}
+	assert.Equal(t, context.Canceled, c.sendCmdResult(ctx, []byte("result")))
+}
+
+func TestStreamResultWithoutConnection(t *testing.T) {
+	configCopy := getDefaultValidMinConfig()
+	configCopy.Client.DataDir = t.TempDir()
+	require.NoError(t, PrepareDirs(&configCopy))
+	c := Client{cmdExec: NewCmdExecutorMock(), Logger: testLog, configHolder: &configCopy}
+
+	_, err := c.HandleRunCmdRequest(context.Background(), []byte(`{"jid":"1","command":"/bin/date;foo;whoami","timeout_sec":60,"stream_result":true}`))
+
+	assert.EqualError(t, err, "not connected to the server")
+	scripts, err := os.ReadDir(configCopy.GetScriptsDir())
+	require.NoError(t, err)
+	assert.Empty(t, scripts, "script file left behind")
 }

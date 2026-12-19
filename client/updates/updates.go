@@ -34,8 +34,10 @@ type Updates struct {
 
 func New(logger *logger.Logger, interval time.Duration) *Updates {
 	return &Updates{
-		interval:    interval,
-		refreshChan: make(chan struct{}),
+		interval: interval,
+		// Buffered so that a Refresh() requested while a refresh is running is
+		// kept (and coalesced) instead of being dropped.
+		refreshChan: make(chan struct{}, 1),
 		logger:      logger,
 	}
 }

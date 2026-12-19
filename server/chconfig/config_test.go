@@ -819,6 +819,21 @@ func TestShouldConvertHourOrDayStringToDuration(t *testing.T) {
 			str:              "1.1h",
 			expectedErrorStr: "must be simple value",
 		},
+		{
+			name:             "largest number of days",
+			str:              "106751d",
+			expectedDuration: 106751 * 24 * time.Hour,
+		},
+		{
+			name:             "too many days",
+			str:              "106752d",
+			expectedErrorStr: "is too large",
+		},
+		{
+			name:             "too many hours",
+			str:              "2562048h",
+			expectedErrorStr: "is too large",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

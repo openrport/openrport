@@ -93,11 +93,14 @@ func (uf *UploadedFile) FromMultipartRequest(req *http.Request) error {
 	}
 
 	if len(req.MultipartForm.Value[uploadedFileModeKey]) > 0 {
-		fileModeInt, err := strconv.ParseInt(req.MultipartForm.Value[uploadedFileModeKey][0], 8, 32)
+		fileMode, err := strconv.ParseUint(req.MultipartForm.Value[uploadedFileModeKey][0], 8, 32)
 		if err != nil {
 			return errors2.Wrapf(err, "failed to parse file mode value %s", req.MultipartForm.Value[uploadedFileModeKey][0])
 		}
-		uf.DestinationFileMode = os.FileMode(fileModeInt)
+		// Only the permission bits are applied. Larger or negative values used to
+		// reach os.FileMode's setuid/setgid/sticky bits (e.g. "40000755" or "-1"),
+		// which the client then passed on to chmod.
+		uf.DestinationFileMode = os.FileMode(fileMode & uint64(os.ModePerm))
 	}
 
 	if len(req.MultipartForm.Value[fileWriteForcedKey]) > 0 {

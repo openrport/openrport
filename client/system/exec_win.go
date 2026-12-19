@@ -32,7 +32,7 @@ func buildCmdInterpreterCmd(ctx context.Context, execCtx *CmdExecutorContext, in
 	if interpreterPath != "" {
 		cmd = exec.CommandContext(ctx, interpreterPath)
 	} else {
-		cmd = exec.CommandContext(ctx, chshare.CmdShell+".exe")
+		cmd = exec.CommandContext(ctx, chshare.CmdShell+".exe") //nolint:gosec // G204: runs the job the server sent, after the checks in client/command.go
 	}
 
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
@@ -62,7 +62,7 @@ func buildPowershellCmd(ctx context.Context, execCtx *CmdExecutorContext, interp
 		args = append(args, execCtx.Command)
 		cmd = exec.CommandContext(ctx, interpreterPath, args...)
 	} else {
-		cmd = exec.CommandContext(ctx, chshare.PowerShell+".exe", args...)
+		cmd = exec.CommandContext(ctx, chshare.PowerShell+".exe", args...) //nolint:gosec // G204: runs the job the server sent, after the checks in client/command.go
 	}
 	cmd.Dir = execCtx.WorkingDir
 
@@ -72,9 +72,9 @@ func buildPowershellCmd(ctx context.Context, execCtx *CmdExecutorContext, interp
 func buildDefaultCmd(ctx context.Context, execCtx *CmdExecutorContext, interpreterPath string) *exec.Cmd {
 	var cmd *exec.Cmd
 	if interpreterPath != "" {
-		cmd = exec.CommandContext(ctx, interpreterPath, execCtx.Command)
+		cmd = exec.CommandContext(ctx, interpreterPath, execCtx.Command) //nolint:gosec // G204: runs the job the server sent, after the checks in client/command.go
 	} else {
-		cmd = exec.CommandContext(ctx, execCtx.Command)
+		cmd = exec.CommandContext(ctx, execCtx.Command) //nolint:gosec // G204: runs the job the server sent, after the checks in client/command.go
 	}
 	cmd.Dir = execCtx.WorkingDir
 

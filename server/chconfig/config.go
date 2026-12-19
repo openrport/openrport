@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/smtp"
@@ -677,14 +678,18 @@ func convertHourOrDayStringToDuration(desc string, inputStr string) (duration ti
 		return 0, fmt.Errorf("'%s' must be simple value: %w", desc, err)
 	}
 
-	if isHours {
-		duration = time.Duration(dur) * time.Hour
-	}
+	// Reject values whose duration would overflow time.Duration.
 	if isDays {
-		duration = time.Duration(dur) * time.Hour * 24
+		if dur > math.MaxInt64/uint64(24*time.Hour) {
+			return 0, fmt.Errorf("'%s' is too large", desc)
+		}
+		return time.Duration(dur) * 24 * time.Hour, nil
 	}
 
-	return duration, nil
+	if dur > math.MaxInt64/uint64(time.Hour) {
+		return 0, fmt.Errorf("'%s' is too large", desc)
+	}
+	return time.Duration(dur) * time.Hour, nil
 }
 
 func (c *Config) parseAndValidateTotPSecret() error {

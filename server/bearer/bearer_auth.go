@@ -2,8 +2,9 @@ package bearer
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
-	"math/rand"
 	"net/http"
 	"strconv"
 	"strings"
@@ -102,11 +103,16 @@ func CreateAuthToken(
 		return "", err
 	}
 
+	tokenID, err := newTokenID()
+	if err != nil {
+		return "", err
+	}
+
 	claims := AppTokenClaims{
 		Username:  username,
 		SessionID: sessionID,
 		StandardClaims: jwt.StandardClaims{
-			Id: strconv.FormatUint(rand.Uint64(), 10),
+			Id: tokenID,
 		},
 		Scopes: scopes,
 	}
@@ -117,6 +123,16 @@ func CreateAuthToken(
 	}
 
 	return tokenStr, nil
+}
+
+// newTokenID returns a random JWT ID ("jti") from crypto/rand, formatted as a
+// decimal uint64 like before.
+func newTokenID() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return strconv.FormatUint(binary.BigEndian.Uint64(b[:]), 10), nil
 }
 
 func IncreaseSessionLifetime(

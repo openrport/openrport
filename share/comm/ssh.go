@@ -146,7 +146,7 @@ func WithRetry[R any](retryAbleFn func() (result R, err error), canRetryFn retry
 		// l.Debugf("%s: attempt %d", label, attempt)
 		if attempt > 1 {
 			// backoff with some jitter
-			delay := (minRetryWaitDuration * time.Duration(r*r)) + time.Duration(rand.Intn(DefaultRetryWaitJitterMilliSeconds))*time.Millisecond
+			delay := (minRetryWaitDuration * time.Duration(r*r)) + time.Duration(rand.Intn(DefaultRetryWaitJitterMilliSeconds))*time.Millisecond //nolint:gosec // G404: timing jitter, not security-sensitive
 			l.Debugf("%s: attempt %d failed. will sleep for: %0.2f seconds", label, attempt, delay.Seconds())
 			time.Sleep(delay)
 		}

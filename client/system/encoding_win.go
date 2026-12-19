@@ -45,7 +45,7 @@ func DetectConsoleEncoding(ctx context.Context, interpreter Interpreter) (*Shell
 }
 
 func detectEncoding(ctx context.Context, interpreter Interpreter, command []string) (encoding.Encoding, error) {
-	cmd := exec.CommandContext(ctx, interpreter.Get(), command...)
+	cmd := exec.CommandContext(ctx, interpreter.Get(), command...) //nolint:gosec // G204: runs cmd or PowerShell with fixed arguments to read the console code page
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("could not detect active console Code Page: %w", err)

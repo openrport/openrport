@@ -6,20 +6,34 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Set up Go
-        uses: actions/setup-go@v2
+        uses: actions/setup-go@v7
         with:
-          go-version: 1.19
-      - uses: actions/checkout@v2
+          go-version: '1.27.x'
+          check-latest: true
+      - uses: actions/checkout@v7
 
+      # golangci-lint v1 cannot analyse Go >= 1.25 modules; v2 needs the v2 config format.
+      # The newer linters report ~380 findings in existing code, so for now only
+      # issues introduced by new commits fail the job.
       - name: golangci-lint
-        shell: bash
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+          only-new-issues: true
+
+      # The run above uses Linux build tags, so it never sees Windows-only files.
+      # Check every package of the Windows client with gosec, not only new issues.
+      - name: List Windows client packages
+        id: winpkgs
+        env:
+          GOOS: windows
         run: |
-          mkdir ~/bin
-          curl -L https://github.com/golangci/golangci-lint/releases/download/v1.50.1/golangci-lint-1.50.1-linux-amd64.tar.gz -o /tmp/golangci-lint-1.50.1-linux-amd64.tar.gz
-          tar xzf /tmp/golangci-lint-1.50.1-linux-amd64.tar.gz -C /tmp/
-          mv /tmp/golangci-lint-1.50.1-linux-amd64/golangci-lint ~/bin
-          echo "Running go mod vendor"
-          go mod vendor
-          ~/bin/golangci-lint version
-          echo "Running ~/bin/golangci-lint run"
-          ~/bin/golangci-lint run
+          mod=$(go list -m)
+          echo "list=$(go list -deps ./cmd/rport | grep -E "^$mod(/|$)" | sed "s#^$mod#.#" | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
+      - name: gosec (Windows client)
+        uses: golangci/golangci-lint-action@v9
+        env:
+          GOOS: windows
+        with:
+          version: v2.15.0
+          args: --enable-only gosec ${{ steps.winpkgs.outputs.list }}

@@ -6,24 +6,27 @@ on:
 
 jobs:
   release:
-    runs-on: ubuntu-20.04
+    # ubuntu-20.04 runners are retired. 22.04 is the oldest image left, which keeps
+    # the glibc that rportd is statically linked against close to earlier releases.
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
         with:
           # fetch-depth: 0 is required for the change log to work correctly.
           # For the details please see https://goreleaser.com/ci/actions/
           fetch-depth: 0
 
       - name: Set up Go
-        uses: actions/setup-go@v2
+        uses: actions/setup-go@v7
         with:
-          go-version: 1.19
+          go-version: '1.27.x'
+          check-latest: true
 
       - name: Run GoReleaser for Rport Build
-        uses: goreleaser/goreleaser-action@v2
+        uses: goreleaser/goreleaser-action@v7
         with:
-          version: latest
+          version: '~> v2'
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -31,7 +34,7 @@ jobs:
       - name: Get Rport Build Commit Info
         id: rport_commit_info
         run: |
-          echo ::set-output name=commit_sha::$(git rev-parse HEAD)
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
 
 #      - name: Checkout, build and release RPort Plus
@@ -49,7 +52,7 @@ jobs:
         id: create_deb
         run: |
           # Loop over specified folders in the dist folder to create packages
-          SOURCES="amd64_v1 arm64 386 arm_7" # Refers to dist/rport_linux_${SOURCE}
+          SOURCES="amd64_v1 arm64_v8.0 386_sse2 arm_7" # Refers to dist/rport_linux_${SOURCE} (GoReleaser v2 dir names)
           for SRC in $SOURCES; do
             bash .github/scripts/deb-build.sh ${SRC}
           done
@@ -61,7 +64,7 @@ jobs:
           cat <<EOF|docker run --interactive --rm --env GITHUB_REF_NAME --name rocky \
             --mount type=bind,source="$(pwd)",target=/run rockylinux:9 bash -
           cd /run
-          SOURCES="amd64_v1 arm64 386"
+          SOURCES="amd64_v1 arm64_v8.0 386_sse2"
           for SRC in \$SOURCES; do
           bash .github/scripts/rpm-build.sh \${SRC}
           done

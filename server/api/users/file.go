@@ -57,7 +57,7 @@ func (fm *FileManager) SaveUsersToFile(usrs []*User) error {
 	fm.FileAccessLock.Lock()
 	defer fm.FileAccessLock.Unlock()
 
-	file, err := json.MarshalIndent(usrs, "", " ")
+	file, err := json.MarshalIndent(usrs, "", " ") //nolint:gosec // G117: writes the users file, Password holds the bcrypt hash
 	if err != nil {
 		return err
 	}
